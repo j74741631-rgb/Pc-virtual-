@@ -1,0 +1,67 @@
+name: "GitHub Actions + Tailscale (Win11)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: "Duração da sessão RDP (minutos)"
+        required: false
+        default: "180"
+
+jobs:
+  windows-11-rdp:
+    name: "Windows 11 RDP (github-actions-tailscale-win11)"
+    runs-on: [self-hosted, Windows, win11]
+    timeout-minutes: 180
+    env:
+      RDP_PORT: "3389"
+      RDP_USER: "rdpadmin"
+      RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Preparar ambiente Windows 11
+        shell: pwsh
+        run: |
+          try { Set-TimeZone -Id "E. South America Standard Time" } catch {}
+          Set-WinUserLanguageList -LanguageList "pt-BR" -Force
+
+      - name: Configurar serviço RDP, NLA e usuário
+        shell: pwsh
+        run: |
+          $tsPath = "HKLM:\System\CurrentControlSet\Control\Terminal Server"
+          $tcpPath = "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
+          Set-ItemProperty -Path $tsPath -Name "fDenyTSConnections" -Value 0
+          Set-ItemProperty -Path $tcpPath -Name "PortNumber" -Value 3389 -Type DWord
+          Set-ItemProperty -Path $tcpPath -Name "UserAuthentication" -Value 1 -Type DWord
+          Set-ItemProperty -Path $tcpPath -Name "SecurityLayer" -Value 2 -Type DWord
+          $sec = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          if (-not (Get-LocalUser -Name "rdpadmin" -ErrorAction SilentlyContinue)) {
+            New-LocalUser -Name "rdpadmin" -Password $sec -PasswordNeverExpires
+          } else {
+            Set-LocalUser -Name "rdpadmin" -Password $sec
+          }
+          Add-LocalGroupMember -Group "Administrators" -Member "rdpadmin" -ErrorAction SilentlyContinue
+          Restart-Service -Name "TermService" -Force
+
+      - name: Liberar porta RDP no Windows Defender Firewall
+        shell: pwsh
+        run: |
+          New-NetFirewallRule -DisplayName "Win11-RDP-3389" -Direction Inbound -Protocol TCP -LocalPort 3389 -RemoteAddress "100.64.0.0/10" -Action Allow
+
+      - name: Conectar malha privada Tailscale
+        uses: tailscale/github-action@v2
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:win11-rdp
+
+      - name: Manter sessão ativa até timeout
+        shell: pwsh
+        run: |
+          $mins = [int]("${{ github.event.inputs.session_minutes }}" -as [int])
+          if ($mins -le 0) { $mins = 180 }
+          Write-Host "Sessão Windows 11 RDP pronta na porta 3389. Encerramento em $mins minutos."
+          Start-Sleep -Seconds ($mins * 60)
+          
